@@ -439,6 +439,17 @@ export type Database = {
         Args: Record<string, never>;
         Returns: undefined;
       };
+      edit_expense_with_splits: {
+        Args: {
+          p_expense_id: string;
+          p_title: string;
+          p_amount_minor: number;
+          p_split_type: Database['public']['Enums']['split_type'];
+          p_paid_by_member_id: string;
+          p_splits: Json;
+        };
+        Returns: Database['public']['Tables']['expenses']['Row'];
+      };
     };
     Enums: {
       rail_code: 'upi' | 'venmo' | 'cashapp' | 'paypal' | 'sepa_epc' | 'pix' | 'paynow';

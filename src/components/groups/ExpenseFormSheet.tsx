@@ -149,57 +149,52 @@ export function ExpenseFormSheet({
     setSaving(true);
     try {
       const amountNumber = Number(amountMinor);
-      let expenseId: string | null = expense?.row.id ?? null;
-
-      if (expense) {
-        const { error: updateError } = await supabase
-          .from('expenses')
-          .update({
-            title: cleanTitle,
-            amount_minor: amountNumber,
-            base_amount_minor: amountNumber,
-            split_type: splitType,
-            paid_by_member_id: paidBy,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', expense.row.id);
-        if (updateError) throw new Error(updateError.message);
-
-        const { error: deleteError } = await supabase
-          .from('expense_splits')
-          .delete()
-          .eq('expense_id', expense.row.id);
-        if (deleteError) throw new Error(deleteError.message);
-      } else {
-        const { data: inserted, error: insertError } = await supabase
-          .from('expenses')
-          .insert({
-            group_id: groupId,
-            title: cleanTitle,
-            amount_minor: amountNumber,
-            currency,
-            base_currency: currency,
-            exchange_rate: 1,
-            base_amount_minor: amountNumber,
-            paid_by_member_id: paidBy,
-            split_type: splitType,
-            created_by: viewerProfileId,
-          })
-          .select()
-          .single();
-        if (insertError) throw new Error(insertError.message);
-        if (!inserted) throw new Error('Could not create the expense.');
-        expenseId = inserted.id;
-      }
-
-      if (!expenseId) throw new Error('Missing expense id.');
-
-      const splitRows = splitResult.splits.map((split) => ({
-        expense_id: expenseId as string,
+      const splitPayload = splitResult.splits.map((split) => ({
         member_id: split.memberId,
         owed_amount_minor: Number(split.owedMinor),
         owed_base_amount_minor: Number(split.owedMinor),
         raw_share: rawShareForRow(splitType, rowsState[split.memberId]?.value ?? ''),
+      }));
+
+      if (expense) {
+        // Atomic edit: expense update + split replacement in one transaction.
+        const { error: updateError } = await supabase.rpc('edit_expense_with_splits', {
+          p_expense_id: expense.row.id,
+          p_title: cleanTitle,
+          p_amount_minor: amountNumber,
+          p_split_type: splitType,
+          p_paid_by_member_id: paidBy,
+          p_splits: splitPayload,
+        });
+        if (updateError) throw new Error(updateError.message);
+
+        onSaved();
+        onClose();
+        return;
+      }
+
+      const { data: inserted, error: insertError } = await supabase
+        .from('expenses')
+        .insert({
+          group_id: groupId,
+          title: cleanTitle,
+          amount_minor: amountNumber,
+          currency,
+          base_currency: currency,
+          exchange_rate: 1,
+          base_amount_minor: amountNumber,
+          paid_by_member_id: paidBy,
+          split_type: splitType,
+          created_by: viewerProfileId,
+        })
+        .select()
+        .single();
+      if (insertError) throw new Error(insertError.message);
+      if (!inserted) throw new Error('Could not create the expense.');
+
+      const splitRows = splitPayload.map((split) => ({
+        expense_id: inserted.id,
+        ...split,
       }));
       const { error: splitsError } = await supabase
         .from('expense_splits')

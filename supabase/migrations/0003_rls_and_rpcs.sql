@@ -91,6 +91,102 @@ as $$
   select public.has_org_role(public.group_org_id(gid), roles);
 $$;
 
+create or replace function public.is_org_member(oid uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select oid is not null and exists (
+    select 1
+    from public.organization_members om
+    where om.org_id = oid
+      and om.profile_id = auth.uid()
+  );
+$$;
+
+create or replace function public.org_has_members(oid uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.organization_members om where om.org_id = oid
+  );
+$$;
+
+create or replace function public.member_net_balance(p_member_id uuid)
+returns bigint
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    coalesce((
+      select sum(e.base_amount_minor)
+      from public.expenses e
+      where e.paid_by_member_id = p_member_id
+        and e.is_deleted = false
+    ), 0)
+    - coalesce((
+      select sum(es.owed_base_amount_minor)
+      from public.expense_splits es
+      join public.expenses e on e.id = es.expense_id
+      where es.member_id = p_member_id
+        and e.is_deleted = false
+    ), 0)
+    + coalesce((
+      select sum(s.base_amount_minor)
+      from public.settlements s
+      where s.from_member_id = p_member_id
+        and s.status = 'CONFIRMED'
+    ), 0)
+    - coalesce((
+      select sum(s.base_amount_minor)
+      from public.settlements s
+      where s.to_member_id = p_member_id
+        and s.status = 'CONFIRMED'
+    ), 0);
+$$;
+
+create or replace function public.enforce_group_member_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_is_admin boolean := public.is_group_admin(old.group_id);
+begin
+  -- Security definer RPCs (claim / DPDP delete) set this transaction-local flag.
+  if current_setting('sqr.internal_member_update', true) = '1' then
+    return new;
+  end if;
+
+  if new.group_id <> old.group_id or new.profile_id is distinct from old.profile_id then
+    if not v_is_admin then
+      raise exception 'only group admins can change membership identity' using errcode = '42501';
+    end if;
+  end if;
+
+  if new.is_admin <> old.is_admin and not v_is_admin then
+    raise exception 'only group admins can change admin status' using errcode = '42501';
+  end if;
+
+  if new.status = 'left' and old.status <> 'left' and old.profile_id = auth.uid() then
+    if public.member_net_balance(old.id) <> 0 then
+      raise exception 'cannot leave the group with a non-zero balance' using errcode = '22023';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
 create or replace function public.shares_context_with_profile(target_profile_id uuid)
 returns boolean
 language sql
@@ -175,12 +271,7 @@ create policy payment_handles_delete on public.payment_handles
 -- ---------------------------------------------------------------------------
 create policy organizations_select on public.organizations
   for select to authenticated
-  using (
-    exists (
-      select 1 from public.organization_members om
-      where om.org_id = organizations.id and om.profile_id = auth.uid()
-    )
-  );
+  using (public.is_org_member(id));
 
 create policy organizations_insert on public.organizations
   for insert to authenticated
@@ -197,12 +288,7 @@ create policy organizations_delete on public.organizations
 
 create policy organization_members_select on public.organization_members
   for select to authenticated
-  using (
-    exists (
-      select 1 from public.organization_members mine
-      where mine.org_id = organization_members.org_id and mine.profile_id = auth.uid()
-    )
-  );
+  using (public.is_org_member(org_id));
 
 create policy organization_members_insert on public.organization_members
   for insert to authenticated
@@ -210,9 +296,7 @@ create policy organization_members_insert on public.organization_members
     public.has_org_role(org_id, array['owner', 'admin']::public.org_role[])
     or (
       profile_id = auth.uid()
-      and not exists (
-        select 1 from public.organization_members om where om.org_id = organization_members.org_id
-      )
+      and not public.org_has_members(org_id)
     )
   );
 
@@ -275,6 +359,11 @@ create policy group_members_insert on public.group_members
   with check (
     public.is_group_admin(group_id)
     or (
+      public.is_group_member(group_id)
+      and status = 'placeholder'
+      and profile_id is null
+    )
+    or (
       profile_id = auth.uid()
       and exists (
         select 1 from public.groups g
@@ -292,12 +381,23 @@ create policy group_members_delete on public.group_members
   for delete to authenticated
   using (public.is_group_admin(group_id) or profile_id = auth.uid());
 
+-- Non-admins cannot escalate is_admin or remove identity; self-leave requires a zero balance.
+create trigger group_members_enforce_update
+  before update on public.group_members
+  for each row execute function public.enforce_group_member_update();
+
 -- ---------------------------------------------------------------------------
 -- expenses & expense_splits
 -- ---------------------------------------------------------------------------
 create policy expenses_select on public.expenses
   for select to authenticated
-  using (public.is_group_member(group_id));
+  using (
+    public.is_group_member(group_id)
+    or public.has_group_org_role(
+      group_id,
+      array['owner', 'admin', 'treasurer', 'auditor']::public.org_role[]
+    )
+  );
 
 create policy expenses_insert on public.expenses
   for insert to authenticated
@@ -324,7 +424,14 @@ create policy expense_splits_select on public.expense_splits
   using (
     exists (
       select 1 from public.expenses e
-      where e.id = expense_splits.expense_id and public.is_group_member(e.group_id)
+      where e.id = expense_splits.expense_id
+        and (
+          public.is_group_member(e.group_id)
+          or public.has_group_org_role(
+            e.group_id,
+            array['owner', 'admin', 'treasurer', 'auditor']::public.org_role[]
+          )
+        )
     )
   );
 
@@ -372,7 +479,13 @@ create policy expense_splits_delete on public.expense_splits
 -- ---------------------------------------------------------------------------
 create policy settlements_select on public.settlements
   for select to authenticated
-  using (public.is_group_member(group_id));
+  using (
+    public.is_group_member(group_id)
+    or public.has_group_org_role(
+      group_id,
+      array['owner', 'admin', 'treasurer', 'auditor']::public.org_role[]
+    )
+  );
 
 -- ---------------------------------------------------------------------------
 -- audit_logs (Org owner/admin/treasurer/auditor read; append-only via triggers)
@@ -514,12 +627,14 @@ begin
     raise exception 'already a member of this group' using errcode = '23505';
   end if;
 
+  perform set_config('sqr.internal_member_update', '1', true);
   update public.group_members
   set profile_id = v_uid,
       status = 'active',
       claimed_at = now()
   where id = p_member_id
   returning * into v_member;
+  perform set_config('sqr.internal_member_update', '0', true);
 
   return jsonb_build_object(
     'group_id', v_group.id,
@@ -724,12 +839,14 @@ begin
 
   delete from public.payment_handles where profile_id = v_uid;
 
+  perform set_config('sqr.internal_member_update', '1', true);
   update public.group_members
   set display_name = 'Deleted Member',
       profile_id = null,
       status = 'deleted',
       is_admin = false
   where profile_id = v_uid;
+  perform set_config('sqr.internal_member_update', '0', true);
 
   update public.profiles
   set display_name = 'Deleted Member',
@@ -738,6 +855,126 @@ begin
   where id = v_uid;
 
   delete from auth.users where id = v_uid;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- RPC 6: edit_expense_with_splits(...)
+-- Atomic expense edit: updates the expense row and replaces its splits in one
+-- transaction. Rolls back together, so no zero-split orphan can persist.
+-- ---------------------------------------------------------------------------
+create or replace function public.edit_expense_with_splits(
+  p_expense_id uuid,
+  p_title text,
+  p_amount_minor bigint,
+  p_split_type public.split_type,
+  p_paid_by_member_id uuid,
+  p_splits jsonb
+)
+returns public.expenses
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_expense public.expenses;
+  v_title text := nullif(trim(coalesce(p_title, '')), '');
+  v_split_count integer;
+  v_distinct_count integer;
+  v_sum bigint;
+begin
+  if v_uid is null then
+    raise exception 'not authenticated' using errcode = '28000';
+  end if;
+  if v_title is null then
+    raise exception 'title is required' using errcode = '22023';
+  end if;
+  if p_amount_minor is null or p_amount_minor <= 0 then
+    raise exception 'amount_minor must be positive' using errcode = '22023';
+  end if;
+  if p_split_type is null then
+    raise exception 'split_type is required' using errcode = '22023';
+  end if;
+
+  select * into v_expense
+  from public.expenses
+  where id = p_expense_id
+    and is_deleted = false
+  for update;
+  if not found then
+    raise exception 'expense not found' using errcode = 'P0002';
+  end if;
+
+  if not (v_expense.created_by = v_uid or public.is_group_admin(v_expense.group_id)) then
+    raise exception 'not allowed to edit this expense' using errcode = '42501';
+  end if;
+
+  if not exists (
+    select 1 from public.group_members gm
+    where gm.id = p_paid_by_member_id and gm.group_id = v_expense.group_id
+  ) then
+    raise exception 'payer must belong to the group' using errcode = '22023';
+  end if;
+
+  if p_splits is null or jsonb_typeof(p_splits) <> 'array' then
+    raise exception 'splits must be a JSON array' using errcode = '22023';
+  end if;
+
+  select count(*),
+         count(distinct (item->>'member_id')),
+         coalesce(sum((item->>'owed_amount_minor')::bigint), 0)
+    into v_split_count, v_distinct_count, v_sum
+  from jsonb_array_elements(p_splits) as item;
+
+  if v_split_count = 0 then
+    raise exception 'at least one split is required' using errcode = '22023';
+  end if;
+  if v_distinct_count <> v_split_count then
+    raise exception 'duplicate members in splits' using errcode = '22023';
+  end if;
+  if v_sum <> p_amount_minor then
+    raise exception 'splits must sum to the expense amount' using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_splits) as item
+    left join public.group_members gm
+      on gm.id = (item->>'member_id')::uuid
+     and gm.group_id = v_expense.group_id
+    where gm.id is null
+  ) then
+    raise exception 'split member must belong to the group' using errcode = '22023';
+  end if;
+
+  update public.expenses
+  set title = v_title,
+      amount_minor = p_amount_minor,
+      base_amount_minor = p_amount_minor,
+      split_type = p_split_type,
+      paid_by_member_id = p_paid_by_member_id
+  where id = v_expense.id
+  returning * into v_expense;
+
+  delete from public.expense_splits where expense_id = v_expense.id;
+
+  insert into public.expense_splits (
+    expense_id,
+    member_id,
+    owed_amount_minor,
+    owed_base_amount_minor,
+    raw_share
+  )
+  select
+    v_expense.id,
+    (item->>'member_id')::uuid,
+    (item->>'owed_amount_minor')::bigint,
+    coalesce((item->>'owed_base_amount_minor')::bigint, (item->>'owed_amount_minor')::bigint),
+    (item->>'raw_share')::numeric
+  from jsonb_array_elements(p_splits) as item;
+
+  return v_expense;
 end;
 $$;
 
@@ -753,15 +990,21 @@ grant execute on function public.is_group_admin(uuid) to anon, authenticated;
 grant execute on function public.group_org_id(uuid) to anon, authenticated;
 grant execute on function public.has_group_org_role(uuid, public.org_role[]) to anon, authenticated;
 grant execute on function public.shares_context_with_profile(uuid) to anon, authenticated;
+grant execute on function public.is_org_member(uuid) to anon, authenticated;
+grant execute on function public.org_has_members(uuid) to anon, authenticated;
+revoke all on function public.member_net_balance(uuid) from public, anon, authenticated;
+revoke all on function public.enforce_group_member_update() from public, anon, authenticated;
 
 revoke all on function public.join_group_by_code(text) from public, anon;
 revoke all on function public.claim_placeholder_member(uuid, text) from public, anon;
 revoke all on function public.mark_settlement_paid(uuid, uuid, uuid, bigint, char, bigint, public.rail_code, text, text) from public, anon;
 revoke all on function public.resolve_settlement(uuid, text, text) from public, anon;
 revoke all on function public.anonymize_and_delete_account() from public, anon;
+revoke all on function public.edit_expense_with_splits(uuid, text, bigint, public.split_type, uuid, jsonb) from public, anon;
 
 grant execute on function public.join_group_by_code(text) to authenticated;
 grant execute on function public.claim_placeholder_member(uuid, text) to authenticated;
 grant execute on function public.mark_settlement_paid(uuid, uuid, uuid, bigint, char, bigint, public.rail_code, text, text) to authenticated;
 grant execute on function public.resolve_settlement(uuid, text, text) to authenticated;
 grant execute on function public.anonymize_and_delete_account() to authenticated;
+grant execute on function public.edit_expense_with_splits(uuid, text, bigint, public.split_type, uuid, jsonb) to authenticated;
