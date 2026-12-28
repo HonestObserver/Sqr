@@ -439,6 +439,10 @@ export type Database = {
         Args: Record<string, never>;
         Returns: undefined;
       };
+      preview_group_invite: {
+        Args: { p_code: string };
+        Returns: Json;
+      };
       edit_expense_with_splits: {
         Args: {
           p_expense_id: string;

@@ -13,8 +13,13 @@ import {
 } from 'lucide-react';
 import { useDevicePlatform } from '@/hooks/useDevicePlatform';
 import { siteConfig } from '@/lib/config/site';
-import { formatMinor, formatMinorPlain, parseMinor } from '@/lib/engine/currency';
-import { upiRailAdapter, validateUtr } from '@/lib/rails/upi';
+import { formatMinor, formatMinorPlain } from '@/lib/engine/currency';
+import { upiRailAdapter } from '@/lib/rails/upi';
+import {
+  buildSettlementSubmission,
+  parseSettlementAmount,
+  settlementCopyAmount,
+} from '@/lib/settle';
 import type { SqrSupabaseClient } from '@/lib/supabase/client';
 import type {
   GroupMemberRow,
@@ -89,8 +94,8 @@ export function SettleUpModal({
     return upiRailAdapter.validateHandle(value) ? value : null;
   }, [payee?.profile_id, paymentHandles]);
 
-  const amountMinor = parseMinor(amountInput);
-  const amountValid = amountMinor !== null && amountMinor > 0n;
+  const amountMinor = parseSettlementAmount(amountInput);
+  const amountValid = amountMinor !== null;
   const payableMinor = amountValid ? amountMinor : 0n;
 
   const payeeName = payee?.display_name ?? 'Unknown member';
@@ -112,7 +117,7 @@ export function SettleUpModal({
     payeeHandle && amountValid ? upiRailAdapter.buildDeepLink(intentInput) : null;
   const qrPayload =
     payeeHandle && amountValid ? upiRailAdapter.buildQrPayload(intentInput) : null;
-  const amountFormatted = amountValid ? formatMinor(payableMinor, currency) : '';
+  const amountFormatted = amountValid ? settlementCopyAmount(payableMinor, currency) : '';
 
   const inviteLink = `${siteConfig.url}/join/${inviteCode}`;
 
@@ -134,17 +139,19 @@ export function SettleUpModal({
       setError('Enter a valid amount greater than zero (up to 2 decimals).');
       return;
     }
-    if (fromMemberId !== myMemberId) {
-      setError('Only the payer can mark this payment.');
-      return;
-    }
-    const cleanUtr = utr.trim();
-    if (requireUtr && cleanUtr.length === 0) {
-      setError('UTR is required for this organization group.');
-      return;
-    }
-    if (cleanUtr.length > 0 && !validateUtr(cleanUtr)) {
-      setError('UTR must be exactly 12 numeric digits.');
+    const submission = buildSettlementSubmission({
+      groupId,
+      fromMemberId,
+      toMemberId,
+      amountMinor,
+      currency,
+      utr,
+      note,
+      requireUtr,
+      isPayer: fromMemberId === myMemberId,
+    });
+    if (!submission.ok) {
+      setError(submission.error);
       return;
     }
     if (pendingMinor > 0n) {
@@ -156,17 +163,10 @@ export function SettleUpModal({
 
     setSaving(true);
     try {
-      const { error: rpcError } = await supabase.rpc('mark_settlement_paid', {
-        p_group_id: groupId,
-        p_from_member_id: fromMemberId,
-        p_to_member_id: toMemberId,
-        p_amount_minor: Number(amountMinor),
-        p_currency: currency,
-        p_base_amount_minor: Number(amountMinor),
-        p_rail: 'upi',
-        p_utr_reference: cleanUtr.length > 0 ? cleanUtr : null,
-        p_note: note.trim().length > 0 ? note.trim() : null,
-      });
+      const { error: rpcError } = await supabase.rpc(
+        'mark_settlement_paid',
+        submission.args,
+      );
       if (rpcError) throw new Error(rpcError.message);
       onDone();
       onClose();

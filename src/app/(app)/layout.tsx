@@ -20,9 +20,23 @@ export default function AppLayout({
               >
                 Dashboard
               </Link>
+              <Link
+                href="/settings/privacy"
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-elevated hover:text-ink"
+              >
+                Privacy
+              </Link>
             </nav>
           </div>
-          <ThemeToggle />
+          <div className="flex items-center gap-2">
+            <Link
+              href="/login"
+              className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink"
+            >
+              Sign in
+            </Link>
+            <ThemeToggle />
+          </div>
         </div>
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">{children}</main>
