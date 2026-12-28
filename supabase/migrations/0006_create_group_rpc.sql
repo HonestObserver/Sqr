@@ -60,7 +60,7 @@ begin
 
   loop
     v_attempt := v_attempt + 1;
-    v_invite_code := upper(substr(encode(gen_random_bytes(5), 'hex'), 1, 8));
+    v_invite_code := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8));
     begin
       insert into public.groups (
         org_id,
