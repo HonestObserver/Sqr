@@ -51,6 +51,19 @@ export function DashboardView() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') {
+        void load();
+      }
+    });
+    return () => {
+      subscription.subscription.unsubscribe();
+    };
+  }, [load]);
+
   useGlobalRealtime(!unconfigured && !needsAuth, () => {
     void load();
   });
@@ -153,6 +166,12 @@ export function DashboardView() {
           <p className="mt-2 text-sm text-ink-muted">
             Sqr needs an active session to load your groups and pending payment confirmations.
           </p>
+          <Link
+            href="/login?next=%2Fdashboard"
+            className="mt-4 inline-flex rounded-lg bg-ink px-4 py-2 text-xs font-medium text-canvas"
+          >
+            Sign in
+          </Link>
         </div>
       ) : (
         <>
