@@ -454,6 +454,16 @@ export type Database = {
         };
         Returns: Database['public']['Tables']['expenses']['Row'];
       };
+      create_group: {
+        Args: {
+          p_name: string;
+          p_type?: Database['public']['Enums']['group_type'];
+          p_org_id?: string | null;
+          p_base_currency?: string;
+          p_default_settlement_mode?: Database['public']['Enums']['settlement_mode'];
+        };
+        Returns: Json;
+      };
     };
     Enums: {
       rail_code: 'upi' | 'venmo' | 'cashapp' | 'paypal' | 'sepa_epc' | 'pix' | 'paynow';

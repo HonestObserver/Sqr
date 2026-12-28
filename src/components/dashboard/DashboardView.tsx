@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, Loader2, RefreshCw } from 'lucide-react';
+import { ChevronRight, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { formatMinor } from '@/lib/engine/currency';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -12,6 +12,8 @@ import {
 import { useGlobalRealtime } from '@/lib/supabase/realtime';
 import type { SettlementRow } from '@/lib/supabase/database.types';
 import { BalanceSummaryCard } from './BalanceSummaryCard';
+import { CreateGroupModal } from './CreateGroupModal';
+import { JoinGroupForm } from './JoinGroupForm';
 
 export function DashboardView() {
   const [summaries, setSummaries] = useState<DashboardGroupSummary[]>([]);
@@ -20,6 +22,7 @@ export function DashboardView() {
   const [needsAuth, setNeedsAuth] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
 
   const load = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
@@ -123,6 +126,7 @@ export function DashboardView() {
 
   const currency =
     summaries[0]?.group.base_currency ?? 'INR';
+  const canAct = !loading && !unconfigured && !needsAuth;
 
   return (
     <div className="space-y-6">
@@ -133,17 +137,29 @@ export function DashboardView() {
             Total position across all groups and 1-on-1s.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void load();
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink-muted hover:text-ink"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canAct ? (
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-medium text-canvas transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create group
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void load();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-ink-muted hover:text-ink"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -270,15 +286,41 @@ export function DashboardView() {
           </section>
 
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-ink">Groups &amp; 1-on-1s</h2>
-              <span className="tabular-nums text-xs text-ink-muted">
-                {summaries.length} total
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-ink">Groups &amp; 1-on-1s</h2>
+                <span className="tabular-nums text-xs text-ink-muted">
+                  {summaries.length} total
+                </span>
+              </div>
+              {summaries.length > 0 ? <JoinGroupForm compact /> : null}
             </div>
             {summaries.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-line bg-surface px-4 py-6 text-center text-sm text-ink-muted">
-                You are not in any groups yet. Join with an invite code or create a group to start splitting.
+              <div className="rounded-xl border border-dashed border-line bg-surface p-6">
+                <div className="mx-auto max-w-md space-y-4 text-center">
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-ink">No groups yet</p>
+                    <p className="text-xs text-ink-muted">
+                      Create a personal group or join an existing one with an invite code to start splitting.
+                    </p>
+                  </div>
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setCreateOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-xs font-medium text-canvas transition-opacity hover:opacity-90"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Create group
+                    </button>
+                  </div>
+                  <div className="border-t border-line pt-4 text-left">
+                    <p className="mb-2 text-center text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+                      Or join with invite code
+                    </p>
+                    <JoinGroupForm />
+                  </div>
+                </div>
               </div>
             ) : (
               <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
@@ -334,6 +376,15 @@ export function DashboardView() {
           </section>
         </>
       )}
+
+      {createOpen && canAct ? (
+        <CreateGroupModal
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => {
+            void load();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
