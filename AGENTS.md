@@ -1,35 +1,37 @@
-# Sqr Project Rules
+# AGENTS.md — Sqr (`Sqr.`)
 
-> **Plan first:** Always read `PLAN.md` before starting any new milestone or feature, and verify scope against it[cite: 1].
+> Always read `PLAN.md` before making architectural or schema changes.
+> **Brand rule:** Use **Sqr** in prose, domains, titles, and legal text. Use **Sqr.** strictly as the stylized logo/header mark.
 
-## 1. Brand & Licensing
+## Brand & Licensing
 - **Wordmark / prose / domains / legal text:** Always use **Sqr**.
 - **Logo / header mark:** Use **Sqr.** only in the stylized logo component.
 - **License posture:** Proprietary / closed-source (WinRAR-style: free personal/non-commercial, paid commercial/org workspaces). Do not add OSS/MIT/AGPL headers or suggest public forks unless explicitly requested.
 
-## 2. Non-Negotiable Architecture Invariants
-- **Zero custody (RBI PA exempt):** Never add wallets, escrow, balances held by Sqr, or server-side UPI Collect flows[cite: 1]. Settlements stay client-side deep links/QRs + copy fallback + soft confirmation[cite: 1].
-- **Integer minor units only:** All money math and DB minor-unit fields use `bigint` (paise/cents)[cite: 1]. Never use floating-point numbers for currency calculations[cite: 1].
-- **Immutable source of truth:** **Simplified** (Greedy) and **Pairwise** are pure read-time projections over `expenses`, `expense_splits`, and `settlements`—never mutate ledger history on mode toggle[cite: 1].
-- **Identity separation:** Ledger math and foreign keys reference `group_members.id`, not `auth.users.id`, so placeholders, claiming, and DPDP anonymization stay lossless[cite: 1].
+## Architectural Invariants
+1. **Zero custody / RBI PA exempt:** Never integrate bank payout/collection APIs, escrow, or server-side fund routing. All payments are client-side deep links/QRs with user-attested soft confirmations.
+2. **Integer minor units everywhere:** All monetary values and calculations use `bigint` minor units (paise/cents). Floating-point money math is strictly banned.
+3. **Immutable source of truth:** Switching between **Simplified** and **Direct/Pairwise** is a pure read-time projection over `expenses`, `expense_splits`, and `settlements`. Never mutate rows when toggling modes.
+4. **Ledger identity ≠ Auth identity:** Expenses and settlements reference `group_members.id`, never `auth.users.id`.
 
-## 3. Module Boundaries
-- `src/lib/engine/**`: Pure TypeScript only. Zero React, Next.js, or Supabase imports[cite: 1]. Deterministic tie-breaking (`member_id ASC`)[cite: 1].
-- `src/lib/rails/**`: Modular payment-rail adapters (`upi.ts` active; international adapters stay isolated/stubbed until enabled)[cite: 1].
-- `src/app/api/**` & `supabase/migrations/**`: Enforce auth, DPDP export/anonymization, and strict RLS/RPC state transitions (`PENDING_CONFIRMATION` -> `CONFIRMED` / `DISPUTED`)[cite: 1].
+## Module Boundaries
+- `src/lib/engine/**` — Pure TypeScript only. Zero React, Next.js, or Supabase imports.
+- `src/lib/rails/**` — Modular payment-rail adapters implementing `PaymentRailAdapter` (`types.ts`). Zero React or Supabase imports.
+- `src/lib/config/site.ts` — Centralized brand/domain/grievance metadata (`sqr.app`, `grievance@sqr.app`). Do not hardcode outside config/constants.
 
-## 4. Security, Privacy & Agent Hygiene
-- Never commit or paste real `.env` values, API keys, or service-role secrets into prompts or diffs.
-- Keep placeholder domain/grievance values in config/env constants (`sqr.app`, `grievance@sqr.app`) rather than hardcoding them across components[cite: 1].
-- Preserve DPDP anonymization (`"Deleted Member"`) when modifying member or account-deletion flows[cite: 1].
+## Engine & Rail Rules
+- **Simplification:** Greedy `O(n log n)` with deterministic `member_id ASC` tie-breaking.
+- **UPI (`src/lib/rails/upi.ts`):** Validate VPA, format `am` strictly to 2 decimal places, sanitize `tn` (alphanumeric/spaces, max 50 chars), keep optional `tr` parser-safe, expose Copy Fallback unconditionally, and validate 12-digit numeric UTRs.
+- **Conservation invariant:** Every engine test must assert `sum(netBalances) === 0n`.
 
-## 5. Verification & Repo Sync Before Finishing
-- Scope changes to the active milestone (`PLAN.md`); avoid unrequested refactors[cite: 1].
-- Run and report: `npm test`, `npm run typecheck`, and `npm run build` (when UI/routing changes).
-- At the end of every completed milestone or feature, always output exact Git commands to sync the repo (adjusting `<branch>` if not on `main`):
-  ```bash
-  git status
-  git add -A
-  git commit -m "<type>(<scope>): <short summary>"
-  git pull --rebase origin <branch>
-  git push -u origin <branch>
+## Workflow & Git Sync
+After completing a milestone:
+1. Update the status and Progress Log in `PLAN.md`.
+2. Run `npm test`, `npm run typecheck`, and (for UI/build milestones) `npm run build`.
+3. Provide the exact Git sync commands:
+
+```bash
+git status
+git add -A
+git commit -m "<conventional-commit-message>"
+git push -u origin main
