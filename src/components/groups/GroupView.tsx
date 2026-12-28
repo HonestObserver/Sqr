@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, Copy, Loader2, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Check, Clock, Copy, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { useSettlementView, type SettlementViewMode } from '@/hooks/useSettlementView';
 import { siteConfig } from '@/lib/config/site';
 import { formatMinor } from '@/lib/engine/currency';
@@ -15,7 +15,8 @@ import {
   type GroupLedgerData,
 } from '@/lib/supabase/ledger';
 import { useGroupRealtime } from '@/lib/supabase/realtime';
-import type { ExpenseRow, ExpenseSplitRow } from '@/lib/supabase/database.types';
+import type { ExpenseRow, ExpenseSplitRow, SettlementRow } from '@/lib/supabase/database.types';
+import { SettleUpModal } from '@/components/settle/SettleUpModal';
 import { ExpenseFeed } from './ExpenseFeed';
 import { ExpenseFormSheet } from './ExpenseFormSheet';
 import { MemberChip } from './MemberChip';
@@ -26,12 +27,20 @@ type SheetState =
   | { mode: 'edit'; row: ExpenseRow; splits: ExpenseSplitRow[] }
   | null;
 
+type SettleTarget = {
+  fromMemberId: string;
+  toMemberId: string;
+  amountMinor: bigint;
+  retry: SettlementRow | null;
+};
+
 export function GroupView({ groupId }: { groupId: string }) {
   const [data, setData] = useState<GroupLedgerData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modeOverride, setModeOverride] = useState<SettlementViewMode | null>(null);
   const [sheet, setSheet] = useState<SheetState>(null);
+  const [settleTarget, setSettleTarget] = useState<SettleTarget | null>(null);
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -90,6 +99,17 @@ export function GroupView({ groupId }: { groupId: string }) {
     () => new Map((data?.members ?? []).map((member) => [member.id, member.display_name])),
     [data?.members],
   );
+
+  // Sum of PENDING_CONFIRMATION settlements per payer->payee pair (non-authoritative).
+  const pendingByPair = useMemo(() => {
+    const map = new Map<string, bigint>();
+    for (const settlement of data?.settlements ?? []) {
+      if (settlement.status !== 'PENDING_CONFIRMATION') continue;
+      const key = `${settlement.from_member_id}:${settlement.to_member_id}`;
+      map.set(key, (map.get(key) ?? 0n) + BigInt(settlement.base_amount_minor));
+    }
+    return map;
+  }, [data?.settlements]);
 
   const handleCopyInvite = async () => {
     if (!data) return;
@@ -267,6 +287,14 @@ export function GroupView({ groupId }: { groupId: string }) {
             onResolve={(id, action) => {
               void handleResolve(id, action);
             }}
+            onRetry={(settlement) => {
+              setSettleTarget({
+                fromMemberId: settlement.from_member_id,
+                toMemberId: settlement.to_member_id,
+                amountMinor: BigInt(settlement.base_amount_minor),
+                retry: settlement,
+              });
+            }}
           />
         </section>
 
@@ -292,21 +320,60 @@ export function GroupView({ groupId }: { groupId: string }) {
               </p>
             ) : (
               <ul className="mt-3 space-y-2">
-                {view.transfers.map((edge) => (
-                  <li
-                    key={`${edge.fromMemberId}:${edge.toMemberId}:${edge.amountMinor}`}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-3 py-2.5"
-                  >
-                    <span className="min-w-0 truncate text-xs text-ink">
-                      {memberNames.get(edge.fromMemberId) ?? 'Unknown'}{' '}
-                      <span className="text-ink-muted">→</span>{' '}
-                      {memberNames.get(edge.toMemberId) ?? 'Unknown'}
-                    </span>
-                    <span className="tabular-nums shrink-0 text-xs font-semibold text-ink">
-                      {formatMinor(edge.amountMinor, data.group.base_currency)}
-                    </span>
-                  </li>
-                ))}
+                {view.transfers.map((edge) => {
+                  const pairKey = `${edge.fromMemberId}:${edge.toMemberId}`;
+                  const pendingMinor = pendingByPair.get(pairKey) ?? 0n;
+                  const payeeMember =
+                    data.members.find((member) => member.id === edge.toMemberId) ?? null;
+                  const canPay = Boolean(
+                    supabase && data.myMemberId && edge.fromMemberId === data.myMemberId,
+                  );
+                  const payeeDeleted = payeeMember?.status === 'deleted';
+                  return (
+                    <li
+                      key={`${edge.fromMemberId}:${edge.toMemberId}:${edge.amountMinor}`}
+                      className="rounded-lg border border-line bg-canvas px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="min-w-0 truncate text-xs text-ink">
+                          {memberNames.get(edge.fromMemberId) ?? 'Unknown'}{' '}
+                          <span className="text-ink-muted">→</span>{' '}
+                          {memberNames.get(edge.toMemberId) ?? 'Unknown'}
+                        </span>
+                        <span className="tabular-nums shrink-0 text-xs font-semibold text-ink">
+                          {formatMinor(edge.amountMinor, data.group.base_currency)}
+                        </span>
+                      </div>
+                      {pendingMinor > 0n ? (
+                        <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-accent-amber/15 px-2 py-0.5 text-[11px] font-medium text-accent-amber">
+                          <Clock className="h-3 w-3" />
+                          {formatMinor(pendingMinor, data.group.base_currency)} pending confirmation
+                        </span>
+                      ) : null}
+                      {canPay && !payeeDeleted ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettleTarget({
+                              fromMemberId: edge.fromMemberId,
+                              toMemberId: edge.toMemberId,
+                              amountMinor: edge.amountMinor,
+                              retry: null,
+                            });
+                          }}
+                          className="mt-2 w-full rounded-lg bg-ink px-3 py-1.5 text-xs font-medium text-canvas transition-opacity hover:opacity-90"
+                        >
+                          Settle up
+                        </button>
+                      ) : null}
+                      {canPay && payeeDeleted ? (
+                        <p className="mt-2 text-[11px] text-ink-muted">
+                          Deleted member. A group admin must settle this archival balance.
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -342,6 +409,34 @@ export function GroupView({ groupId }: { groupId: string }) {
           </section>
         </aside>
       </div>
+
+      {settleTarget && supabase && data.myMemberId ? (
+        <SettleUpModal
+          key={`${settleTarget.fromMemberId}:${settleTarget.toMemberId}:${settleTarget.retry?.id ?? 'new'}`}
+          supabase={supabase}
+          groupId={data.group.id}
+          groupName={data.group.name}
+          inviteCode={data.group.invite_code}
+          currency={data.group.base_currency}
+          requireUtr={data.requireUtr}
+          members={data.members}
+          paymentHandles={data.paymentHandles}
+          myMemberId={data.myMemberId}
+          fromMemberId={settleTarget.fromMemberId}
+          toMemberId={settleTarget.toMemberId}
+          initialAmountMinor={settleTarget.amountMinor}
+          pendingMinor={
+            pendingByPair.get(
+              `${settleTarget.fromMemberId}:${settleTarget.toMemberId}`,
+            ) ?? 0n
+          }
+          retry={settleTarget.retry}
+          onClose={() => setSettleTarget(null)}
+          onDone={() => {
+            void load();
+          }}
+        />
+      ) : null}
 
       {sheet && supabase ? (
         <ExpenseFormSheet

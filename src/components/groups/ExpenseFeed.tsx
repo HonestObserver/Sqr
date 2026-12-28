@@ -1,6 +1,6 @@
 'use client';
 
-import { Pencil, Trash2 } from 'lucide-react';
+import { Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { formatMinor } from '@/lib/engine/currency';
 import type { GroupLedgerData } from '@/lib/supabase/ledger';
 import type { ExpenseRow, ExpenseSplitRow, SettlementRow } from '@/lib/supabase/database.types';
@@ -46,12 +46,14 @@ export function ExpenseFeed({
   onEdit,
   onDelete,
   onResolve,
+  onRetry,
 }: {
   data: GroupLedgerData;
   busyId: string | null;
   onEdit: (expense: ExpenseRow, splits: ExpenseSplitRow[]) => void;
   onDelete: (expense: ExpenseRow) => void;
   onResolve: (settlementId: string, action: 'confirm' | 'dispute') => void;
+  onRetry: (settlement: SettlementRow) => void;
 }) {
   const memberNames = new Map(data.members.map((member) => [member.id, member.display_name]));
   const splitsByExpense = new Map<string, ExpenseSplitRow[]>();
@@ -146,15 +148,21 @@ export function ExpenseFeed({
         const { settlement } = item;
         const canResolve =
           settlement.status === 'PENDING_CONFIRMATION' &&
-          settlement.to_member_id === data.myMemberId;
+          (settlement.to_member_id === data.myMemberId || data.canResolveSettlements);
+        const canRetry =
+          settlement.status === 'DISPUTED' &&
+          settlement.from_member_id === data.myMemberId;
         const pending = settlement.status === 'PENDING_CONFIRMATION';
+        const disputed = settlement.status === 'DISPUTED';
         return (
           <li
             key={`settlement:${settlement.id}`}
             className={`rounded-xl border p-4 ${
               pending
                 ? 'border-accent-amber/40 bg-accent-amber/[0.04]'
-                : 'border-line bg-surface'
+                : disputed
+                  ? 'border-accent-coral/40 bg-accent-coral/[0.03]'
+                  : 'border-line bg-surface'
             }`}
           >
             <div className="flex items-start justify-between gap-3">
@@ -202,6 +210,18 @@ export function ExpenseFeed({
                   className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent-coral/50 hover:text-accent-coral disabled:opacity-50"
                 >
                   Dispute
+                </button>
+              </div>
+            ) : null}
+            {canRetry ? (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => onRetry(settlement)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-ink/40"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retry / resubmit payment
                 </button>
               </div>
             ) : null}

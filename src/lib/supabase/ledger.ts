@@ -19,6 +19,7 @@ import type {
   ExpenseSplitRow,
   GroupMemberRow,
   GroupRow,
+  PaymentHandleRow,
   SettlementRow,
 } from './database.types';
 
@@ -78,6 +79,12 @@ export interface GroupLedgerData {
   expenses: ExpenseRow[];
   splits: ExpenseSplitRow[];
   settlements: SettlementRow[];
+  /** Payment handles for members in the group (for UPI deep link / QR). */
+  paymentHandles: PaymentHandleRow[];
+  /** True when the group org requires a UTR on settlements. */
+  requireUtr: boolean;
+  /** True when the viewer can resolve settlements as org owner/admin/treasurer. */
+  canResolveSettlements: boolean;
   myMemberId: string | null;
   viewerProfileId: string | null;
   isAdmin: boolean;
@@ -139,6 +146,45 @@ export async function fetchGroupLedger(
   const viewerProfileId = userRes.data.user?.id ?? null;
   const myMembership = members.find((member) => member.profile_id === viewerProfileId);
 
+  const memberProfileIds = [
+    ...new Set(
+      members
+        .map((member) => member.profile_id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+
+  let paymentHandles: PaymentHandleRow[] = [];
+  if (memberProfileIds.length > 0) {
+    const handlesRes = await supabase
+      .from('payment_handles')
+      .select('*')
+      .in('profile_id', memberProfileIds);
+    if (!handlesRes.error) paymentHandles = handlesRes.data ?? [];
+  }
+
+  let requireUtr = false;
+  let canResolveSettlements = false;
+  if (group.org_id) {
+    const orgRes = await supabase
+      .from('organizations')
+      .select('require_utr')
+      .eq('id', group.org_id)
+      .maybeSingle();
+    requireUtr = Boolean(orgRes.data?.require_utr);
+    if (viewerProfileId) {
+      const roleRes = await supabase
+        .from('organization_members')
+        .select('role')
+        .eq('org_id', group.org_id)
+        .eq('profile_id', viewerProfileId)
+        .maybeSingle();
+      const role = roleRes.data?.role;
+      canResolveSettlements =
+        role === 'owner' || role === 'admin' || role === 'treasurer';
+    }
+  }
+
   return {
     data: {
       group,
@@ -146,6 +192,9 @@ export async function fetchGroupLedger(
       expenses,
       splits,
       settlements: settlementsRes.data ?? [],
+      paymentHandles,
+      requireUtr,
+      canResolveSettlements,
       myMemberId: myMembership?.id ?? null,
       viewerProfileId,
       isAdmin: myMembership?.is_admin ?? false,
@@ -178,26 +227,37 @@ export async function fetchDashboardGroups(
 
   const groupIds = [...new Set(memberships.map((membership) => membership.group_id))];
 
-  const [groupsRes, membersRes, expensesRes, settlementsRes] = await Promise.all([
-    supabase
-      .from('groups')
-      .select('*')
-      .in('id', groupIds)
-      .eq('is_archived', false)
-      .order('name'),
-    supabase.from('group_members').select('*').in('group_id', groupIds).order('display_name'),
-    supabase
-      .from('expenses')
-      .select('*')
-      .in('group_id', groupIds)
-      .eq('is_deleted', false),
-    supabase.from('settlements').select('*').in('group_id', groupIds),
-  ]);
+  const [groupsRes, membersRes, expensesRes, settlementsRes, orgRolesRes] =
+    await Promise.all([
+      supabase
+        .from('groups')
+        .select('*')
+        .in('id', groupIds)
+        .eq('is_archived', false)
+        .order('name'),
+      supabase.from('group_members').select('*').in('group_id', groupIds).order('display_name'),
+      supabase
+        .from('expenses')
+        .select('*')
+        .in('group_id', groupIds)
+        .eq('is_deleted', false),
+      supabase.from('settlements').select('*').in('group_id', groupIds),
+      supabase
+        .from('organization_members')
+        .select('org_id, role')
+        .eq('profile_id', profileId),
+    ]);
 
   if (groupsRes.error) return { data: [], error: groupsRes.error.message };
   if (membersRes.error) return { data: [], error: membersRes.error.message };
   if (expensesRes.error) return { data: [], error: expensesRes.error.message };
   if (settlementsRes.error) return { data: [], error: settlementsRes.error.message };
+
+  const resolverOrgIds = new Set(
+    (orgRolesRes.data ?? [])
+      .filter((row) => row.role === 'owner' || row.role === 'admin' || row.role === 'treasurer')
+      .map((row) => row.org_id),
+  );
 
   const groups = groupsRes.data ?? [];
   const allMembers = membersRes.data ?? [];
@@ -235,11 +295,13 @@ export async function fetchDashboardGroups(
 
     const net = computeNetBalances(ledgerMembers, ledgerExpenses, ledgerSettlements);
     const transfers = simplifyLedger(ledgerMembers, ledgerExpenses, ledgerSettlements);
+    const resolverForGroup =
+      group.org_id !== null && resolverOrgIds.has(group.org_id);
     const pendingIncoming = settlements
       .filter(
         (settlement) =>
           settlement.status === 'PENDING_CONFIRMATION' &&
-          settlement.to_member_id === membership.id,
+          (settlement.to_member_id === membership.id || resolverForGroup),
       )
       .sort((a, b) => (a.paid_at < b.paid_at ? 1 : a.paid_at > b.paid_at ? -1 : 0));
 
